@@ -1,6 +1,6 @@
 # dsh-windows-notifications
 
-**DeepSeek Harness 的 Windows 系统通知插件 —— 会话需要你时提醒你，每种通知都能在插件页单独开关。**
+**DeepSeek Harness 的 Windows 系统通知插件 —— 会话需要你时提醒你，每种通知都能在插件页单独设置。**
 
 [![npm version](https://img.shields.io/npm/v/dsh-windows-notifications.svg)](https://www.npmjs.com/package/dsh-windows-notifications)
 [![npm downloads](https://img.shields.io/npm/dm/dsh-windows-notifications.svg)](https://www.npmjs.com/package/dsh-windows-notifications)
@@ -10,7 +10,7 @@
 
 [English](README.md) | 中文
 
-`dsh-windows-notifications` 是 DeepSeek Harness 的 Host 插件：一轮对话结束、工具调用等待授权、提问等待回答，或账号需要重新登录时，它会弹出 Windows 系统通知。每种通知在插件详情页都有独立开关，不需要修改配置文件就能关掉某一类提醒。
+`dsh-windows-notifications` 是 DeepSeek Harness 的 Host 插件：一轮对话结束、工具调用等待授权、提问等待回答，或账号需要重新登录时，它会弹出 Windows 系统通知。每种通知在插件详情页都有独立设置，不需要修改配置文件就能关掉某一类提醒。
 
 它适合开着长任务、然后去看别的事情的人：通知进入 Windows 通知中心，来源显示为 DeepSeek Harness，点开通知不会抢走当前焦点。
 
@@ -36,12 +36,12 @@
 
 ## 功能
 
-- **四类可开关的通知** —— 任务完成、等待授权、等待回答、需要登录，在插件详情页各有一个开关。
-- **保存即生效** —— 切换开关会写入 profile 配置并重载插件，不需要重启 DSH。
+- **四类可开关的通知** —— 任务完成、等待授权、等待回答、需要登录，在插件详情页各有一个设置项。
+- **保存即生效** —— 保存表单会写入 profile 配置并重载插件，不需要重启 DSH。
 - **原生 Windows 通知** —— 真正进入通知中心的 Toast，来源显示为 DeepSeek Harness，可静音。
 - **点击唤起** —— 点击通知会打开 `dsh://open`，把 DSH 窗口带到前台，而不是留在其他应用后面。
 - **更新提示** —— 启动时检查 npm 上的新版本，有更新时发一条通知；插件页有开关可关闭。
-- **重复提醒** —— 等待授权、等待回答时按可配置间隔重复提醒，聚焦时暂停、失焦后继续；任务完成只在没看到之前提醒，聚焦看过一次即终止。
+- **重复提醒** —— 等待授权、等待回答时按可配置间隔重复提醒；任务完成只通知一次。
 - **不打扰子代理** —— 只对根会话发通知，子代理的每一轮结束不会弹窗。
 - **内容带上下文** —— 完成通知带会话标题和回答开头；出错通知带错误信息。
 - **三条投递通道** —— Windows PowerShell 的 WinRT Toast、Host 可用时的 Electron 通知、以及最后的托盘气泡兜底。
@@ -83,10 +83,10 @@ dsh plugin --profile desktop add ./dsh-windows-notifications-<version>.tgz
 ## 使用
 
 1. 打开 **设置 → 插件**，选中 **DSH Notification for Windows**。
-2. 插件页会显示 **通知类型** 区域，每种类型一个开关。
-3. 切换后继续工作即可：开关立即保存，插件随即重载并采用新值。
+2. 插件页会显示该条目的设置表单，每种通知类型对应一个布尔项。
+3. 修改后保存：DSH 把值写入 profile 配置，插件随即重载并采用新值。
 
-日常控制用开关就够了；下面配置表里的键用于高级选项或无界面的 profile。
+日常控制用表单就够了；下面配置表列出全部键，供高级选项或无界面的 profile 使用。
 
 ## 通知类型
 
@@ -104,7 +104,7 @@ dsh plugin --profile desktop add ./dsh-windows-notifications-<version>.tgz
 
 ## 设置
 
-四个开关对应前四个键，其余键也可以直接写进配置：
+前四个键是通知类型的设置项，其余键也可以直接写进配置：
 
 ```yaml
 - id: windows-notifications
@@ -128,7 +128,7 @@ dsh plugin --profile desktop add ./dsh-windows-notifications-<version>.tgz
 | `silent` | `false` | 静音 |
 | `openOnClick` | `true` | 点击通知打开 `dsh://open`，把 DSH 窗口带到前台 |
 | `updateCheck` | `true` | 启动时检查 npm 上的新版本并提醒 |
-| `repeatReminder` | `true` | 对等待授权、等待回答和任务完成重复提醒 |
+| `repeatReminder` | `true` | 对等待授权、等待回答重复提醒 |
 | `repeatIntervalMinutes` | `5` | 重复提醒的间隔分钟数（1–60） |
 | `fallback` | `true` | 首选通道失败时尝试其余通道 |
 | `transport` | `auto` | `auto` / `electron` / `toast` / `balloon` |
@@ -170,18 +170,17 @@ Host 注册了 `windows_notification` 工具，模型可以主动发一条自动
 
 ## 工作原理
 
-插件分 Host 和浏览器两半：
+插件是纯 Host 插件，设置由 DSH 的插件设置表单直接保存：
 
 ```text
 ┌────────────────────────────────────┐
-│ 插件页（React 开关）               │
-│ 完成 / 授权 / 提问 / 登录          │
+│ 插件页设置表单（Config 模式）      │
+│ 完成 / 授权 / 提问 / 登录 / 重复   │
 └───────────────┬────────────────────┘
-                │ 仅 owner 可用的 HTTP
+                │ configEditor
 ┌───────────────▼────────────────────┐
-│ Host 接口                          │
-│ /windows-notifications/api/config  │
-│ 读取 + 通过 configEditor 保存      │
+│ profile 配置中的插件行            │
+│ 保存后 DSH 重载插件                │
 └───────────────┬────────────────────┘
                 │ PowerShell 5.1
 ┌───────────────▼────────────────────┐
@@ -189,18 +188,16 @@ Host 注册了 `windows_notification` 工具，模型可以主动发一条自动
 └────────────────────────────────────┘
 ```
 
-- 浏览器模块把卡片注册进 `plugins.bundle.config` 槽位，`key` 是包名，所以只渲染在本插件页面。
-- Host 侧在 `connection.admit()` 和 owner 校验之后提供 `GET`/`POST /windows-notifications/api/config`；保存走 DSH 的 `configEditor`，它会改写 profile 中的配置行并重载插件。
+- 插件导出 `Config` 模式，插件页据此渲染设置表单；保存由 DSH 写入 profile 中的配置行并重载插件。
 - 通知投递在插件内串行排队，最多积压 8 条，事件密集时不会一次拉起大量 PowerShell 进程。
-- 没有构建步骤；`index.js` 和 `client.js` 就是随包发布的文件。
+- 没有构建步骤；`index.js` 就是随包发布的文件。
 
 ## 安全与限制
 
 ### 安全
 
-- 所有设置请求都先过 `connection.admit()` 并要求 owner 身份；未认证请求返回 `403`，不会尝试保存。
-- 页面只能提交四个类型开关；未知键和非布尔值会被忽略。
-- HTTP 路由只在同源、已有 DSH 服务上注册，插件不额外开端口。
+- 设置由 DSH 的插件设置表单保存，校验和 profile 写入都由 DSH 负责。
+- 表单只暴露本插件的配置键；插件不额外开端口，也不提供自定义 HTTP 接口。
 - 插件不保存消息正文；诊断日志只记录事件类型和投递结果。
 
 ### 限制
@@ -211,16 +208,14 @@ Host 注册了 `windows_notification` 工具，模型可以主动发一条自动
 - 托盘气泡的来源由系统归属；显式应用标识被拒绝时，来源仍显示 Windows PowerShell。
 - 插件不汇总多台 Host 或多设备上的会话。
 - 更新提示需要访问 npm registry；检查失败只写入诊断日志，不会弹通知打扰。
-- 授权/提问的重复提醒在会话聚焦时暂停、失焦后继续；任务完成的提醒在会话一旦聚焦时立即终止。两者都会在授权/提问结束、会话出现新活动、超过 20 秒没有焦点上报，或重复 6 次后停止。
-- 内部 HTTP 路由可能随小版本调整。
+- 任务完成只通知一次；授权/提问的重复提醒在请求结束、会话出现新活动或重复 6 次后停止。
 
 ## 开发
 
 ### 仓库结构
 
 ```text
-index.js            Host 侧：事件、投递、设置接口、工具
-client.js           浏览器侧：通知类型开关
+index.js            Host 侧：事件、投递、设置模式、工具
 cordis.patch.yml    插入 DSH profile 的 bundle 行
 locale/
   en.json           插件页显示元数据
@@ -230,13 +225,12 @@ README.md           英文文档
 README.zh.md        中文文档
 ```
 
-没有构建步骤。改 `index.js` 后插件会重载；改 `client.js` 后刷新页面即可。
+没有构建步骤。改 `index.js` 后保存插件设置或重载插件即可生效。
 
 ### 检查
 
 ```bash
 node --check index.js
-node --check client.js
 ```
 
 ### 本地打包冒烟测试

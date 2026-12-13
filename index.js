@@ -23,8 +23,36 @@ import { appendFileSync, renameSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
+import z from '@deepseek-ai/schemastery'
 
 export const name = 'windowsNotifications'
+
+/**
+ * Settings rendered by the plugin page and stored in the profile patch.
+ * Every field resolves to the same value `resolveSettings` would use.
+ */
+export const Config = z.object({
+  turnEnd: z.boolean().default(true),
+  approval: z.boolean().default(true),
+  question: z.boolean().default(true),
+  signIn: z.boolean().default(true),
+  preview: z.boolean().default(true),
+  previewLength: z.number().default(120),
+  skipWhenFocused: z.boolean().default(false),
+  silent: z.boolean().default(false),
+  fallback: z.boolean().default(true),
+  transport: z.string().default('auto'),
+  locale: z.string().default('auto'),
+  dedupeMs: z.number().default(1500),
+  diagnostics: z.boolean().default(true),
+  logFile: z.string().default(''),
+  appUserModelId: z.string().default(''),
+  balloonAppUserModelId: z.boolean().default(true),
+  openOnClick: z.boolean().default(true),
+  updateCheck: z.boolean().default(true),
+  repeatReminder: z.boolean().default(true),
+  repeatIntervalMinutes: z.number().default(5),
+})
 
 const DEFAULT_APP_USER_MODEL_ID = 'com.deepseek.dsh'
 const POWERSHELL = process.env.SystemRoot
@@ -136,7 +164,6 @@ export function apply(ctx, config) {
 
   ctx.effect(() => () => notifier.dispose(), 'windows-notifications.lifecycle')
   registerNotificationTool(ctx, notifier)
-  registerSettingsRoute(ctx, notifier)
 }
 
 /**
@@ -529,11 +556,7 @@ class WindowsNotifier {
     if (detail) body = joinLines(body, detail)
 
     const payload = { kind: `turn:${kind}`, title, body, sessionId: session?.id }
-    if (kind === 'completed') {
-      this.emit(payload, { repeat: { sessionId: session?.id, stopOnFocus: true } })
-    } else {
-      this.emit(payload)
-    }
+    this.emit(payload)
   }
 
   onApproval(request, settled) {

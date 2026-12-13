@@ -10,7 +10,7 @@
 
 English | [中文](README.zh.md)
 
-`dsh-windows-notifications` is a DeepSeek Harness Host plugin that raises a native Windows notification when a turn finishes, a tool approval waits, a question waits, or the account needs sign-in. Each type has its own switch on the plugin page, so you do not have to edit a configuration file to mute one kind of alert.
+`dsh-windows-notifications` is a DeepSeek Harness Host plugin that raises a native Windows notification when a turn finishes, a tool approval waits, a question waits, or the account needs sign-in. Each type has its own setting on the plugin page, so you do not have to edit a configuration file to mute one kind of alert.
 
 It is for people who start long-running sessions and then look away: the notification lands in the Windows notification center, attributed to DeepSeek Harness, and clicking the toast does not steal focus.
 
@@ -36,12 +36,12 @@ It is for people who start long-running sessions and then look away: the notific
 
 ## Features
 
-- **Four switchable notification types** — turn finished, approval needed, question waiting, sign-in required; each one is a switch on the plugin page.
-- **Changes apply immediately** — toggling a switch writes the value into the profile configuration and reloads the plugin; no DSH restart.
+- **Four switchable notification types** — turn finished, approval needed, question waiting, sign-in required; each one is a setting on the plugin page.
+- **Changes apply immediately** — saving the form writes the value into the profile configuration and reloads the plugin; no DSH restart.
 - **Native Windows surface** — real toasts in the notification center, attributed to DeepSeek Harness, with sound control.
 - **Click to wake** — clicking a toast opens `dsh://open`, so the DSH window comes forward instead of staying behind other apps.
 - **Update alerts** — checks npm at startup and raises one notification when a newer version exists; a switch on the plugin page turns it off.
-- **Repeat reminders** — approvals and questions remind you again on a configurable interval until handled, pause while the session is focused and resume when focus is lost; a finished turn reminds you only until you have seen it, and one focused look retires it.
+- **Repeat reminders** — approval and question notices repeat on a configurable interval until handled; a finished turn notifies once.
 - **Quiet about delegation** — only root sessions notify; turns of delegated subagents never interrupt you.
 - **Turn-aware content** — completion notices carry the session title and the start of the answer; failures carry the error message.
 - **Three delivery channels** — a WinRT toast through Windows PowerShell, an Electron notification when the Host exposes it, and a tray balloon as the last resort.
@@ -83,10 +83,10 @@ A tarball install is a package copy, not a symlink. It replaces a same-name npm 
 ## Usage
 
 1. Open **Settings → Plugins** and select **DSH Notification for Windows**.
-2. The plugin page shows **Notification types** with one switch per type.
-3. Toggle a type and keep working; the switch saves right away and the plugin reloads with the new value.
+2. The plugin page shows the settings form for this entry, with one boolean per notification type.
+3. Change a value and save; DSH stores it in the profile configuration and reloads the plugin with the new value.
 
-The switches are the normal way to control this plugin. You only need the configuration table below for advanced options or for a headless profile.
+The form is the normal way to control this plugin. The configuration table below lists every key for advanced options or a headless profile.
 
 ## Notification types
 
@@ -104,7 +104,7 @@ Aborted or interrupted turns stay quiet, and identical notifications are de-dupl
 
 ## Settings
 
-The four switches map to the first four keys; every key can also be set by hand:
+The first four keys are the notification-type settings; every key can also be set by hand:
 
 ```yaml
 - id: windows-notifications
@@ -128,7 +128,7 @@ The four switches map to the first four keys; every key can also be set by hand:
 | `silent` | `false` | Do not play the notification sound |
 | `openOnClick` | `true` | Clicking a toast opens `dsh://open` to bring the DSH window forward |
 | `updateCheck` | `true` | Check npm at startup and notify when a newer version exists |
-| `repeatReminder` | `true` | Repeat approval, question and finished-turn reminders |
+| `repeatReminder` | `true` | Repeat approval and question reminders |
 | `repeatIntervalMinutes` | `5` | Minutes between repeats (1–60) |
 | `fallback` | `true` | Try the remaining channels when the preferred one fails |
 | `transport` | `auto` | `auto` / `electron` / `toast` / `balloon` |
@@ -170,37 +170,34 @@ The Host registers a `windows_notification` tool so the model can raise a heads-
 
 ## How it works
 
-The plugin has a Host half and a browser half:
+The plugin is a Host-only bundle; DSH renders its settings form from the exported `Config` schema:
 
 ```text
 ┌────────────────────────────────────┐
-│ Plugin page (React switches)       │
-│ turn / approval / question / login │
+│ Plugin page settings form (Config)  │
+│ turn / approval / question / login  │
 └───────────────┬────────────────────┘
-                │ owner-only HTTP
+                │ configEditor
 ┌───────────────▼────────────────────┐
-│ Host API                           │
-│ /windows-notifications/api/config  │
-│ read + save via configEditor       │
+│ Plugin row in the profile          │
+│ DSH reloads the plugin on save      │
 └───────────────┬────────────────────┘
                 │ PowerShell 5.1
 ┌───────────────▼────────────────────┐
-│ Windows toast / Electron / balloon │
+│ Windows toast / Electron / balloon  │
 └────────────────────────────────────┘
 ```
 
-- The browser half registers a card in the `plugins.bundle.config` slot, keyed by the package name, so it renders only on this plugin's page.
-- The Host half serves `GET`/`POST /windows-notifications/api/config` behind `connection.admit()` and an owner check; a save goes through DSH's `configEditor`, which rewrites the profile row and reloads the plugin.
+- The plugin exports a `Config` schema; DSH renders the settings form and saves values through its own config editor.
 - Notification delivery runs through one serialized queue, capped at eight pending notices, so a burst of events cannot spawn a PowerShell process per event.
-- There is no build step; `index.js` and `client.js` are the shipped files.
+- There is no build step; `index.js` is the shipped runtime file.
 
 ## Safety and limitations
 
 ### Safety
 
-- Every settings request passes `connection.admit()` and requires an owner peer; unauthenticated requests get `403` and a save is never attempted.
-- Only the four type flags are accepted from the page; unknown keys and non-boolean values are ignored.
-- The HTTP route is same-origin only and is registered on the existing DSH server; the plugin opens no additional port.
+- Settings are read and written by DSH's plugin settings form; validation and the profile write stay inside DSH.
+- The form exposes only this plugin's configuration keys; the plugin opens no port and serves no custom HTTP API.
 - The plugin never reads message content for its own storage; the diagnostics log records event kinds and delivery outcomes only.
 
 ### Limitations
@@ -211,16 +208,14 @@ The plugin has a Host half and a browser half:
 - The tray-balloon fallback is attributed by the OS; when the explicit app identity is refused, the source still reads Windows PowerShell.
 - The plugin does not aggregate sessions across multiple Hosts or devices.
 - Update alerts need access to the npm registry; a failed check is written to the diagnostics log and never shown as a notification.
-- A repeated reminder for an approval or question is held while the session is focused and resumes when focus is lost; a finished-turn reminder stops as soon as that session is focused. Both stop when the approval or question settles, when the session sees new activity, when no focus report arrives for 20 seconds, or after six repeats.
-- The internal HTTP route may change between minor releases.
+- A finished turn raises one notification. An approval or question reminder repeats until the request settles, stops when the session sees new activity, and stops after six repeats.
 
 ## Development
 
 ### Repository layout
 
 ```text
-index.js            Host half: events, delivery, settings route, tool
-client.js           browser half: notification-type switches
+index.js            Host half: events, delivery, settings schema, tool
 cordis.patch.yml    bundle row inserted into the DSH profile
 locale/
   en.json           Plugins-page display metadata
@@ -230,13 +225,12 @@ README.md           English documentation
 README.zh.md        Chinese documentation
 ```
 
-There is no build step. Edit `index.js` or `client.js` directly and reload the page after a client change; a Host change reloads the plugin.
+There is no build step. Edit `index.js` directly; saving the plugin settings reloads the plugin.
 
 ### Checks
 
 ```bash
 node --check index.js
-node --check client.js
 ```
 
 ### Local package smoke test
