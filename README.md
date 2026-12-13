@@ -83,10 +83,10 @@ A tarball install is a package copy, not a symlink. It replaces a same-name npm 
 ## Usage
 
 1. Open **Settings → Plugins** and select **DSH Notification for Windows**.
-2. The plugin page shows the settings form for this entry, with one boolean per notification type.
-3. Change a value and save; DSH stores it in the profile configuration and reloads the plugin with the new value.
+2. The plugin page shows **Notification types** with one switch per type and the reminder interval.
+3. Toggle a type or change the interval and click save; the plugin reloads with the new value.
 
-The form is the normal way to control this plugin. The configuration table below lists every key for advanced options or a headless profile.
+The switches are the normal way to control this plugin. In the Desktop app the page cannot reach the Host's local HTTP route (DSH 0.3 serves the page from a custom scheme), so the card shows a hint instead: open the same DSH Web GUI in a browser to edit settings, or use the configuration table below in the profile patch.
 
 ## Notification types
 
@@ -170,17 +170,17 @@ The Host registers a `windows_notification` tool so the model can raise a heads-
 
 ## How it works
 
-The plugin is a Host-only bundle; DSH renders its settings form from the exported `Config` schema:
+The plugin has a Host half and a browser half:
 
 ```text
 ┌────────────────────────────────────┐
-│ Plugin page settings form (Config)  │
+│ Plugin page (switches + interval)   │
 │ turn / approval / question / login  │
 └───────────────┬────────────────────┘
-                │ configEditor
+                │ same-origin HTTP (Web GUI)
 ┌───────────────▼────────────────────┐
-│ Plugin row in the profile          │
-│ DSH reloads the plugin on save      │
+│ Host route /windows-notifications/  │
+│ api/config → configEditor           │
 └───────────────┬────────────────────┘
                 │ PowerShell 5.1
 ┌───────────────▼────────────────────┐
@@ -188,16 +188,18 @@ The plugin is a Host-only bundle; DSH renders its settings form from the exporte
 └────────────────────────────────────┘
 ```
 
-- The plugin exports a `Config` schema; DSH renders the settings form and saves values through its own config editor.
+- The browser half registers a card in the `plugins.bundle.config` slot, keyed by the package name, so it renders only on this plugin's page.
+- The Host half serves `GET`/`POST /windows-notifications/api/config` behind the route's anonymous admission plus an owner or same-origin page check; a save goes through DSH's `configEditor`, which rewrites the profile row and reloads the plugin.
 - Notification delivery runs through one serialized queue, capped at eight pending notices, so a burst of events cannot spawn a PowerShell process per event.
-- There is no build step; `index.js` is the shipped runtime file.
+- There is no build step; `index.js` and `client.js` are the shipped files.
 
 ## Safety and limitations
 
 ### Safety
 
-- Settings are read and written by DSH's plugin settings form; validation and the profile write stay inside DSH.
-- The form exposes only this plugin's configuration keys; the plugin opens no port and serves no custom HTTP API.
+- Every settings request must pass DSH's route admission and either an owner peer or the same-origin page markers; anything else gets `403` and a save is never attempted.
+- The page may only write the six user-facing keys; unknown keys and non-boolean values are ignored.
+- The route is registered on the existing DSH server and the plugin opens no additional port.
 - The plugin never reads message content for its own storage; the diagnostics log records event kinds and delivery outcomes only.
 
 ### Limitations

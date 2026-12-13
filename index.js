@@ -164,6 +164,7 @@ export function apply(ctx, config) {
 
   ctx.effect(() => () => notifier.dispose(), 'windows-notifications.lifecycle')
   registerNotificationTool(ctx, notifier)
+  registerSettingsRoute(ctx, notifier)
 }
 
 /**
@@ -250,6 +251,7 @@ function registerSettingsRoute(ctx, notifier) {
     scoped.effect(() => webServer.register({
       kind: 'prefix',
       path: SETTINGS_ROUTE,
+      auth: 'anonymous',
       handler: (req, res) => handleSettingsRequest(scoped, ctx, notifier, req, res),
     }), 'windows-notifications.settings-route')
     notifier.log('settings route registered')
@@ -258,22 +260,18 @@ function registerSettingsRoute(ctx, notifier) {
 
 async function handleSettingsRequest(services, ownerCtx, notifier, req, res) {
   const connection = services.get('connection')
-  if (!connection || typeof connection.admit !== 'function') {
-    sendJson(res, 503, { ok: false, error: 'auth-unavailable' })
-    return
+  let owner = false
+  if (connection && typeof connection.admit === 'function') {
+    try {
+      const admission = connection.admit(req)
+      owner = Boolean(admission) && typeof admission === 'object'
+        && !('rejection' in admission)
+        && admission.peer?.principal?.kind === 'owner'
+    } catch {
+      owner = false
+    }
   }
-  let admission
-  try {
-    admission = connection.admit(req)
-  } catch {
-    sendJson(res, 403, { ok: false, error: 'forbidden' })
-    return
-  }
-  if (!admission || typeof admission !== 'object' || 'rejection' in admission) {
-    sendJson(res, 403, { ok: false, error: 'forbidden' })
-    return
-  }
-  if (admission.peer?.principal?.kind !== 'owner') {
+  if (!owner && !isPageRequest(req, services.get('webServer'))) {
     sendJson(res, 403, { ok: false, error: 'forbidden' })
     return
   }
@@ -1020,6 +1018,25 @@ function resolveSettings(raw) {
     repeatReminder: flag('repeatReminder', true),
     repeatIntervalMinutes: count('repeatIntervalMinutes', 5, 1, 60),
   }
+}
+
+/**
+ * Accept a request made by the DSH page after the server admitted it as
+ * anonymous: same-origin browser fetches, or the Desktop page's scheme.
+ * @param {import('node:http').IncomingMessage} req incoming request.
+ * @param {{ port?: number } | undefined} webServer listening server, when bound.
+ * @returns {boolean} whether the request carries browser page markers.
+ */
+function isPageRequest(req, webServer) {
+  if (req.headers['sec-fetch-site'] === 'same-origin') return true
+  const origin = req.headers.origin
+  if (typeof origin !== 'string' || !origin) return false
+  if (origin === 'dsh-desktop://app') return true
+  const port = webServer?.port
+  if (typeof port !== 'number') return false
+  if (origin === `http://127.0.0.1:${port}` || origin === `http://localhost:${port}`) return true
+  const host = req.headers.host
+  return host === `127.0.0.1:${port}` || host === `localhost:${port}` || host === `[::1]:${port}`
 }
 
 /**

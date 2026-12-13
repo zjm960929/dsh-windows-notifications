@@ -83,10 +83,10 @@ dsh plugin --profile desktop add ./dsh-windows-notifications-<version>.tgz
 ## 使用
 
 1. 打开 **设置 → 插件**，选中 **DSH Notification for Windows**。
-2. 插件页会显示该条目的设置表单，每种通知类型对应一个布尔项。
-3. 修改后保存：DSH 把值写入 profile 配置，插件随即重载并采用新值。
+2. 插件页会显示 **通知类型** 区域，每种类型一个开关，另有提醒间隔。
+3. 切换类型或修改间隔后点保存；插件随即重载并采用新值。
 
-日常控制用表单就够了；下面配置表列出全部键，供高级选项或无界面的 profile 使用。
+日常控制用开关就够了。桌面版页面运行在自定义协议下，读不到 Host 的本地 HTTP 路由（DSH 0.3 的架构变化），所以卡片会提示改用浏览器打开同一个 Web GUI 修改设置，或直接编辑下面配置表里的键。
 
 ## 通知类型
 
@@ -170,17 +170,17 @@ Host 注册了 `windows_notification` 工具，模型可以主动发一条自动
 
 ## 工作原理
 
-插件是纯 Host 插件，设置由 DSH 的插件设置表单直接保存：
+插件分 Host 和浏览器两半：
 
 ```text
 ┌────────────────────────────────────┐
-│ 插件页设置表单（Config 模式）      │
-│ 完成 / 授权 / 提问 / 登录 / 重复   │
+│ 插件页（开关 + 间隔）              │
+│ 完成 / 授权 / 提问 / 登录          │
 └───────────────┬────────────────────┘
-                │ configEditor
+                │ 同源 HTTP（Web GUI）
 ┌───────────────▼────────────────────┐
-│ profile 配置中的插件行            │
-│ 保存后 DSH 重载插件                │
+│ Host 路由 /windows-notifications/  │
+│ api/config → configEditor          │
 └───────────────┬────────────────────┘
                 │ PowerShell 5.1
 ┌───────────────▼────────────────────┐
@@ -188,16 +188,18 @@ Host 注册了 `windows_notification` 工具，模型可以主动发一条自动
 └────────────────────────────────────┘
 ```
 
-- 插件导出 `Config` 模式，插件页据此渲染设置表单；保存由 DSH 写入 profile 中的配置行并重载插件。
+- 浏览器模块把卡片注册进 `plugins.bundle.config` 槽位，`key` 是包名，所以只渲染在本插件页面。
+- Host 侧把 `GET`/`POST /windows-notifications/api/config` 注册为匿名准入路由，再由 owner 或同源页面标记校验；保存走 DSH 的 `configEditor`，改写 profile 中的配置行并重载插件。
 - 通知投递在插件内串行排队，最多积压 8 条，事件密集时不会一次拉起大量 PowerShell 进程。
-- 没有构建步骤；`index.js` 就是随包发布的文件。
+- 没有构建步骤；`index.js` 和 `client.js` 就是随包发布的文件。
 
 ## 安全与限制
 
 ### 安全
 
-- 设置由 DSH 的插件设置表单保存，校验和 profile 写入都由 DSH 负责。
-- 表单只暴露本插件的配置键；插件不额外开端口，也不提供自定义 HTTP 接口。
+- 每个设置请求都必须通过 DSH 的路由准入，并且是 owner 或带同源页面标记；其它请求返回 `403`，不会尝试保存。
+- 页面只能写六个面向用户的键；未知键和非布尔值会被忽略。
+- 路由注册在既有 DSH 服务上，插件不额外开端口。
 - 插件不保存消息正文；诊断日志只记录事件类型和投递结果。
 
 ### 限制
@@ -215,7 +217,8 @@ Host 注册了 `windows_notification` 工具，模型可以主动发一条自动
 ### 仓库结构
 
 ```text
-index.js            Host 侧：事件、投递、设置模式、工具
+index.js            Host 侧：事件、投递、设置路由、工具
+client.js           浏览器侧：通知类型开关与间隔
 cordis.patch.yml    插入 DSH profile 的 bundle 行
 locale/
   en.json           插件页显示元数据
@@ -225,12 +228,13 @@ README.md           英文文档
 README.zh.md        中文文档
 ```
 
-没有构建步骤。改 `index.js` 后保存插件设置或重载插件即可生效。
+没有构建步骤。改 `index.js` 后插件会重载；改 `client.js` 后刷新页面即可。
 
 ### 检查
 
 ```bash
 node --check index.js
+node --check client.js
 ```
 
 ### 本地打包冒烟测试
