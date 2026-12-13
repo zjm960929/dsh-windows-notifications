@@ -6,7 +6,7 @@
 [![npm downloads](https://img.shields.io/npm/dm/dsh-windows-notifications.svg)](https://www.npmjs.com/package/dsh-windows-notifications)
 [![license](https://img.shields.io/npm/l/dsh-windows-notifications.svg)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D22-339933)](https://nodejs.org/)
-[![DeepSeek Harness](https://img.shields.io/badge/DeepSeek%20Harness-0.2.x-4F46E5)](https://github.com/deepseek-ai/deepseek-harness)
+[![DeepSeek Harness](https://img.shields.io/badge/DeepSeek%20Harness-0.3.x-4F46E5)](https://github.com/deepseek-ai/deepseek-harness)
 
 [English](README.md) | 中文
 
@@ -37,7 +37,7 @@
 ## 功能
 
 - **四类可开关的通知** —— 任务完成、等待授权、等待回答、需要登录，在插件详情页各有一个设置项。
-- **保存即生效** —— 保存表单会写入 profile 配置并重载插件，不需要重启 DSH。
+- **保存即生效** —— 开关是实时配置字段：保存后运行中的插件立即采用新值，不用重启 DSH，也不用刷新页面。
 - **原生 Windows 通知** —— 真正进入通知中心的 Toast，来源显示为 DeepSeek Harness，可静音。
 - **点击唤起** —— 点击通知会打开 `dsh://open`，把 DSH 窗口带到前台，而不是留在其他应用后面。
 - **更新提示** —— 启动时检查 npm 上的新版本，有更新时发一条通知；插件页有开关可关闭。
@@ -52,7 +52,7 @@
 
 ## 环境要求
 
-- **DeepSeek Harness** `0.2.x`（桌面版或 Web 版）。当前验证目标是桌面版 `0.2.2-rc.1`。
+- **DeepSeek Harness** `0.3.x`（桌面版或 Web 版）。当前验证目标是桌面版 `0.3.0-rc.1`。
 - **Windows 10 或 11**，且能调用 PowerShell 5.1（`powershell.exe`）。
 - **Node.js** `22+`（Host 侧）；浏览器侧运行在 DSH 页面里。
 - 无需额外运行时依赖。
@@ -84,9 +84,9 @@ dsh plugin --profile desktop add ./dsh-windows-notifications-<version>.tgz
 
 1. 打开 **设置 → 插件**，选中 **DSH Notification for Windows**。
 2. 插件页会显示 **通知类型** 区域，每种类型一个开关，另有提醒间隔。
-3. 切换类型或修改间隔后点保存；插件随即重载并采用新值。
+3. 切换类型或修改间隔后点保存；运行中的插件立即采用新值。
 
-日常控制用开关就够了。桌面版页面运行在自定义协议下，读不到 Host 的本地 HTTP 路由（DSH 0.3 的架构变化），所以卡片会提示改用浏览器打开同一个 Web GUI 修改设置，或直接编辑下面配置表里的键。
+日常控制用开关就够了。它们使用 DSH 自带的设置表单，桌面版和连接同一个 Host 的浏览器都能正常读写；插件自己不再注册 HTTP 路由。
 
 ## 通知类型
 
@@ -104,7 +104,7 @@ dsh plugin --profile desktop add ./dsh-windows-notifications-<version>.tgz
 
 ## 设置
 
-前四个键是通知类型的设置项，其余键也可以直接写进配置：
+前七个键是实时字段：插件页通过 DSH 的设置表单编辑它们，运行中的插件在每个事件上读取最新值。其余键也可以直接写进配置：
 
 ```yaml
 - id: windows-notifications
@@ -138,6 +138,8 @@ dsh plugin --profile desktop add ./dsh-windows-notifications-<version>.tgz
 | `balloonAppUserModelId` | `true` | 托盘气泡兜底时也使用同一标识 |
 | `diagnostics` | `true` | 写诊断日志 |
 | `logFile` | `$DSH_HOME/windows-notifications.log` | 诊断日志路径 |
+
+只有实时键（`turnEnd`、`approval`、`question`、`signIn`、`updateCheck`、`repeatReminder`、`repeatIntervalMinutes`）会出现在插件页；其余键只能改配置文件，改完会重载插件。
 
 ## 投递通道
 
@@ -177,10 +179,10 @@ Host 注册了 `windows_notification` 工具，模型可以主动发一条自动
 │ 插件页（开关 + 间隔）              │
 │ 完成 / 授权 / 提问 / 登录          │
 └───────────────┬────────────────────┘
-                │ 同源 HTTP（Web GUI）
+                │ DSH 设置表单（Typert Remote）
 ┌───────────────▼────────────────────┐
-│ Host 路由 /windows-notifications/  │
-│ api/config → configEditor          │
+│ Host Config（volatile 字段）       │
+│ 设置表单 → 运行中的插件值          │
 └───────────────┬────────────────────┘
                 │ PowerShell 5.1
 ┌───────────────▼────────────────────┐
@@ -189,17 +191,18 @@ Host 注册了 `windows_notification` 工具，模型可以主动发一条自动
 ```
 
 - 浏览器模块把卡片注册进 `plugins.bundle.config` 槽位，`key` 是包名，所以只渲染在本插件页面。
-- Host 侧把 `GET`/`POST /windows-notifications/api/config` 注册为匿名准入路由，再由 owner 或同源页面标记校验；保存走 DSH 的 `configEditor`，改写 profile 中的配置行并重载插件。
+- Host 侧把这些字段声明为 `volatile` Config 字段，DSH 的设置服务据此生成表单，并通过 settings Remote 命名空间持久化。插件在每个事件上读取实时值；没有自定义路由，也不用重载。
+- 页面通过插件自己的 `windowsNotifications` Typert Remote 方法（`reportActive`）上报当前显示的会话，用户正在看这个会话时授权/提问的重复提醒会保持安静；桌面版和浏览器一致。
 - 通知投递在插件内串行排队，最多积压 8 条，事件密集时不会一次拉起大量 PowerShell 进程。
-- 没有构建步骤；`index.js` 和 `client.js` 就是随包发布的文件。
+- 没有构建步骤；`index.js`、`client.js`、`remote.js`、`typert.js` 就是随包发布的文件。
 
 ## 安全与限制
 
 ### 安全
 
-- 每个设置请求都必须通过 DSH 的路由准入，并且是 owner 或带同源页面标记；其它请求返回 `403`，不会尝试保存。
-- 页面只能写六个面向用户的键；未知键和非布尔值会被忽略。
-- 路由注册在既有 DSH 服务上，插件不额外开端口。
+- 设置写入走 DSH 的设置服务：保存前校验完整 Config，并拒绝过期 revision，不会先动 profile。
+- 页面只能写七个实时键；普通字段需要改配置文件。
+- 插件不注册 HTTP 路由、不额外开端口，只暴露一个 Remote 方法（`windowsNotifications/reportActive`）。
 - 插件不保存消息正文；诊断日志只记录事件类型和投递结果。
 
 ### 限制
@@ -217,8 +220,10 @@ Host 注册了 `windows_notification` 工具，模型可以主动发一条自动
 ### 仓库结构
 
 ```text
-index.js            Host 侧：事件、投递、设置路由、工具
-client.js           浏览器侧：通知类型开关与间隔
+index.js            Host 侧：事件、投递、实时 Config、工具
+remote.js           页面活动会话上报的 Typert Remote 描述符
+typert.js           Host 侧 Typert 反射，由 index.js 注册
+client.js           浏览器侧：设置卡片、活动会话上报
 cordis.patch.yml    插入 DSH profile 的 bundle 行
 locale/
   en.json           插件页显示元数据
@@ -228,13 +233,15 @@ README.md           英文文档
 README.zh.md        中文文档
 ```
 
-没有构建步骤。改 `index.js` 后插件会重载；改 `client.js` 后刷新页面即可。
+没有构建步骤。改 Host 文件后插件会重载；改 `client.js` 后刷新页面即可。
 
 ### 检查
 
 ```bash
 node --check index.js
 node --check client.js
+node --check remote.js
+node --check typert.js
 ```
 
 ### 本地打包冒烟测试

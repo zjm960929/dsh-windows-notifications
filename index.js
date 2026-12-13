@@ -16,6 +16,11 @@
  *
  * The Host also exposes `ctx.windowsNotifications` so other plugins can raise
  * their own notification and read the delivery status.
+ *
+ * Settings are live Config fields that the DSH Plugins page edits through the
+ * standard settings form, so this plugin registers no HTTP route. The page
+ * reports the Session it shows through the `windowsNotifications` Remote
+ * namespace, which keeps reminders quiet for a Session the user is watching.
  */
 
 import { spawn } from 'node:child_process'
@@ -24,6 +29,7 @@ import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import z from '@deepseek-ai/schemastery'
+import { TYPERT } from './typert.js'
 
 export const name = 'windowsNotifications'
 
@@ -32,10 +38,10 @@ export const name = 'windowsNotifications'
  * Every field resolves to the same value `resolveSettings` would use.
  */
 export const Config = z.object({
-  turnEnd: z.boolean().default(true),
-  approval: z.boolean().default(true),
-  question: z.boolean().default(true),
-  signIn: z.boolean().default(true),
+  turnEnd: z.boolean().default(true).volatile(),
+  approval: z.boolean().default(true).volatile(),
+  question: z.boolean().default(true).volatile(),
+  signIn: z.boolean().default(true).volatile(),
   preview: z.boolean().default(true),
   previewLength: z.number().default(120),
   skipWhenFocused: z.boolean().default(false),
@@ -49,9 +55,9 @@ export const Config = z.object({
   appUserModelId: z.string().default(''),
   balloonAppUserModelId: z.boolean().default(true),
   openOnClick: z.boolean().default(true),
-  updateCheck: z.boolean().default(true),
-  repeatReminder: z.boolean().default(true),
-  repeatIntervalMinutes: z.number().default(5),
+  updateCheck: z.boolean().default(true).volatile(),
+  repeatReminder: z.boolean().default(true).volatile(),
+  repeatIntervalMinutes: z.number().default(5).volatile(),
 })
 
 const DEFAULT_APP_USER_MODEL_ID = 'com.deepseek.dsh'
@@ -59,8 +65,6 @@ const POWERSHELL = process.env.SystemRoot
   ? `${process.env.SystemRoot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`
   : 'powershell.exe'
 const TRANSPORTS = ['auto', 'electron', 'toast', 'balloon']
-const SETTINGS_ROUTE = '/windows-notifications/api'
-const FLAG_KEYS = ['turnEnd', 'approval', 'question', 'signIn', 'updateCheck', 'repeatReminder']
 const PACKAGE_NAME = 'dsh-windows-notifications'
 const REGISTRY_URL = `https://registry.npmjs.org/${PACKAGE_NAME}`
 const REPEAT_LIMIT = 6
@@ -124,7 +128,18 @@ export function apply(ctx, config) {
     status() {
       return notifier.status()
     },
+    /**
+     * Record the Session one page shows and whether its window has focus.
+     * @param {{ clientId?: unknown, sessionId?: unknown, focused?: unknown }} input page report.
+     * @returns {{ ok: boolean }} whether the report named a Session.
+     */
+    reportActive(input) {
+      return notifier.reportActive(input)
+    },
   }
+  // The Gateway resolves this service by key and checks the visible binding
+  // before dispatching the Remote descriptor declared in ./typert.js.
+  service.typertRemote = Object.freeze({ service, serviceKey: name, namespace: name })
   ctx.provide('windowsNotifications', service)
 
   // An observer must never break the flow it observes: a throw here would
@@ -162,9 +177,28 @@ export function apply(ctx, config) {
     observe('signin', () => notifier.onSignIn())
   }, { global: true })
 
+  ctx.on('loader/volatile-update', () => {
+    observe('volatile', () => notifier.onVolatileUpdate())
+  })
+
   ctx.effect(() => () => notifier.dispose(), 'windows-notifications.lifecycle')
   registerNotificationTool(ctx, notifier)
-  registerSettingsRoute(ctx, notifier)
+  registerRemote(ctx)
+}
+
+/**
+ * Register the hand-authored Remote descriptor with the Typert registry.
+ *
+ * This plugin has no generated `./typert` artifact, so it contributes directly;
+ * the registry ties the registration to this fiber and withdraws it on unload.
+ * @param {import('@deepseek-ai/cordis').Context} ctx owning fiber context.
+ */
+function registerRemote(ctx) {
+  ctx.inject(['typert'], (scoped) => {
+    const typert = scoped.typert
+    if (!typert || typeof typert.register !== 'function') return
+    typert.register(TYPERT)
+  })
 }
 
 /**
@@ -235,162 +269,13 @@ function registerNotificationTool(ctx, notifier) {
   })
 }
 
-/**
- * Serve the per-type switches to the plugin page. The page is same-origin, so
- * the route reuses the Host connection admission instead of inventing a token.
- * @param {object} ctx owning context.
- * @param {WindowsNotifier} notifier delivery bridge.
- */
-function registerSettingsRoute(ctx, notifier) {
-  // `webServer` can activate after this plugin, so bind the route to its
-  // availability instead of sampling it once; a missing sample would silently
-  // leave the settings page without an API.
-  ctx.inject(['webServer'], (scoped) => {
-    const webServer = scoped.get('webServer')
-    if (!webServer || typeof webServer.register !== 'function') return
-    scoped.effect(() => webServer.register({
-      kind: 'prefix',
-      path: SETTINGS_ROUTE,
-      auth: 'anonymous',
-      handler: (req, res) => handleSettingsRequest(scoped, ctx, notifier, req, res),
-    }), 'windows-notifications.settings-route')
-    notifier.log('settings route registered')
-  })
-}
-
-async function handleSettingsRequest(services, ownerCtx, notifier, req, res) {
-  const connection = services.get('connection')
-  let owner = false
-  if (connection && typeof connection.admit === 'function') {
-    try {
-      const admission = connection.admit(req)
-      owner = Boolean(admission) && typeof admission === 'object'
-        && !('rejection' in admission)
-        && admission.peer?.principal?.kind === 'owner'
-    } catch {
-      owner = false
-    }
-  }
-  if (!owner && !isPageRequest(req, services.get('webServer'))) {
-    sendJson(res, 403, { ok: false, error: 'forbidden' })
-    return
-  }
-
-  const url = new URL(req.url ?? '/', 'http://localhost')
-  const path = url.pathname.startsWith(SETTINGS_ROUTE)
-    ? url.pathname.slice(SETTINGS_ROUTE.length) || '/'
-    : '/'
-  if (path === '/active') {
-    if (req.method !== 'POST') {
-      sendJson(res, 405, { ok: false, error: 'method-not-allowed' })
-      return
-    }
-    const active = await readJsonBody(req, 4096)
-    if (!active || typeof active.sessionId !== 'string' || !active.sessionId) {
-      sendJson(res, 400, { ok: false, error: 'bad-json' })
-      return
-    }
-    notifier.markActive(
-      typeof active.clientId === 'string' && active.clientId ? active.clientId : 'default',
-      active.sessionId,
-      active.focused === true,
-    )
-    sendJson(res, 200, { ok: true })
-    return
-  }
-  if (path !== '/config') {
-    sendJson(res, 404, { ok: false, error: 'not-found' })
-    return
-  }
-  if (req.method === 'GET') {
-    sendJson(res, 200, { ok: true, config: notifier.configSnapshot() })
-    return
-  }
-  if (req.method !== 'POST') {
-    sendJson(res, 405, { ok: false, error: 'method-not-allowed' })
-    return
-  }
-
-  const body = await readJsonBody(req, 4096)
-  if (!body || typeof body !== 'object') {
-    sendJson(res, 400, { ok: false, error: 'bad-json' })
-    return
-  }
-  const next = {}
-  for (const key of FLAG_KEYS) {
-    if (typeof body[key] === 'boolean') next[key] = body[key]
-  }
-  const minutes = body.repeatIntervalMinutes
-  if (typeof minutes === 'number' && Number.isFinite(minutes)) {
-    next.repeatIntervalMinutes = Math.min(60, Math.max(1, Math.round(minutes)))
-  }
-  if (Object.keys(next).length === 0) {
-    sendJson(res, 400, { ok: false, error: 'nothing-to-save' })
-    return
-  }
-
-  const entry = ownerCtx.fiber?.entry
-  const editor = services.get('configEditor')
-  if (!entry || !editor || typeof editor.edit !== 'function') {
-    sendJson(res, 503, { ok: false, error: 'config-unavailable' })
-    return
-  }
-  try {
-    await editor.edit(entry, current => ({ ...current, ...next }))
-  } catch (error) {
-    sendJson(res, 500, { ok: false, error: 'save-failed', detail: clean(describeError(error)).slice(0, 200) })
-    return
-  }
-  sendJson(res, 200, { ok: true, config: { ...notifier.configSnapshot(), ...next } })
-}
-
-function sendJson(res, status, body) {
-  try {
-    res.statusCode = status
-    res.setHeader('content-type', 'application/json; charset=utf-8')
-    res.setHeader('cache-control', 'no-store')
-    res.end(JSON.stringify(body))
-  } catch {
-    // The page navigated away or the connection closed.
-  }
-}
-
-function readJsonBody(req, limit) {
-  return new Promise((resolve) => {
-    const chunks = []
-    let size = 0
-    let settled = false
-    const finish = (value) => {
-      if (settled) return
-      settled = true
-      resolve(value)
-    }
-    req.on('data', (chunk) => {
-      size += chunk.length
-      if (size > limit) {
-        finish(null)
-        try { req.destroy() } catch { /* already closed */ }
-        return
-      }
-      chunks.push(chunk)
-    })
-    req.on('end', () => {
-      try {
-        finish(JSON.parse(Buffer.concat(chunks).toString('utf8')))
-      } catch {
-        finish(null)
-      }
-    })
-    req.on('error', () => finish(null))
-  })
-}
-
 class WindowsNotifier {
   constructor(ctx, rawConfig) {
     this.ctx = ctx
-    this.settings = resolveSettings(rawConfig)
+    this.config = rawConfig && typeof rawConfig === 'object' ? rawConfig : {}
+    const settings = resolveSettings(this.config)
     this.electron = loadElectron()
-    this.locale = resolveLanguage(this.settings.locale, this.electron)
+    this.locale = resolveLanguage(settings.locale, this.electron)
     this.text = TEXTS[this.locale] ?? TEXTS.en
     this.shown = 0
     this.lastError = null
@@ -398,7 +283,7 @@ class WindowsNotifier {
     this.disposed = false
     this.retained = new Set()
     this.recent = new Map()
-    this.logFile = resolveLogFile(this.settings)
+    this.logFile = resolveLogFile(settings)
     this.logWrites = 0
     this.supported = process.platform === 'win32'
     this.pending = 0
@@ -407,12 +292,13 @@ class WindowsNotifier {
     this.version = PACKAGE_VERSION
     this.lastUpdateNotice = ''
     this.activeReports = new Map()
+    this.updateChecked = settings.updateCheck
 
     // Align the process identity with the installed Start-menu shortcut so a
     // Windows toast is attributed to DSH instead of an unknown sender.
     if (this.electron) {
       try {
-        this.electron.app?.setAppUserModelId?.(this.settings.appUserModelId)
+        this.electron.app?.setAppUserModelId?.(settings.appUserModelId)
       } catch {
         // Older Electron builds or an already-finalized identity: toasts still
         // work through the shortcut when this call is unsupported.
@@ -420,10 +306,32 @@ class WindowsNotifier {
     }
 
     rotateLog(this.logFile)
-    this.log(`start electron=${Boolean(this.electron)} locale=${this.locale} transport=${this.settings.transport} appId=${clean(this.settings.appUserModelId)}`)
-    this.log(`features updateCheck=${this.settings.updateCheck} repeatReminder=${this.settings.repeatReminder} interval=${this.settings.repeatIntervalMinutes}m`)
+    this.log(`start electron=${Boolean(this.electron)} locale=${this.locale} transport=${settings.transport} appId=${clean(settings.appUserModelId)}`)
+    this.log(`features updateCheck=${settings.updateCheck} repeatReminder=${settings.repeatReminder} interval=${settings.repeatIntervalMinutes}m`)
     if (!this.supported) this.log(`unsupported platform=${process.platform}`)
-    if (this.settings.updateCheck) void this.checkForUpdate()
+    if (settings.updateCheck) void this.checkForUpdate()
+  }
+
+  /**
+   * Live settings. Volatile Config fields are stable references whose value the
+   * Loader updates in place, so every operation reads them instead of caching a
+   * snapshot taken when the plugin started.
+   * @returns {ReturnType<typeof resolveSettings>} effective settings.
+   */
+  get settings() {
+    return resolveSettings(this.config)
+  }
+
+  /**
+   * React to a live Config change. Most switches are read per event; the
+   * startup update check is the one action that needs an explicit re-run when
+   * the user turns it on after the plugin started.
+   */
+  onVolatileUpdate() {
+    if (this.disposed || this.updateChecked) return
+    if (!this.settings.updateCheck) return
+    this.updateChecked = true
+    void this.checkForUpdate()
   }
 
   /**
@@ -493,20 +401,16 @@ class WindowsNotifier {
   }
 
   /**
-   * The four per-type switches that the plugin page edits.
-   * @returns {{ turnEnd: boolean, approval: boolean, question: boolean, signIn: boolean }} effective flags.
+   * Record one page report of the Session it shows.
+   * @param {{ clientId?: unknown, sessionId?: unknown, focused?: unknown }} input page report.
+   * @returns {{ ok: boolean }} whether the report named a Session.
    */
-  configSnapshot() {
-    const settings = this.settings
-    return {
-      turnEnd: settings.turnEnd,
-      approval: settings.approval,
-      question: settings.question,
-      signIn: settings.signIn,
-      updateCheck: settings.updateCheck,
-      repeatReminder: settings.repeatReminder,
-      repeatIntervalMinutes: settings.repeatIntervalMinutes,
-    }
+  reportActive(input) {
+    const sessionId = typeof input?.sessionId === 'string' ? input.sessionId : ''
+    if (!sessionId) return { ok: false }
+    const clientId = typeof input?.clientId === 'string' && input.clientId ? input.clientId : 'default'
+    this.markActive(clientId, sessionId, input?.focused === true)
+    return { ok: true }
   }
 
   onSessionEvent(session, event) {
@@ -986,16 +890,24 @@ class WindowsNotifier {
 
 function resolveSettings(raw) {
   const config = raw && typeof raw === 'object' ? raw : {}
-  const flag = (key, fallback) => (typeof config[key] === 'boolean' ? config[key] : fallback)
+  // Volatile fields arrive as stable references to their live value; ordinary
+  // fields arrive as plain data.
+  const read = (key) => {
+    const value = config[key]
+    return value && typeof value.get === 'function' ? value.get() : value
+  }
+  const flag = (key, fallback) => (typeof read(key) === 'boolean' ? read(key) : fallback)
   const count = (key, fallback, min, max) => {
-    const value = Number(config[key])
+    const value = Number(read(key))
     if (!Number.isFinite(value)) return fallback
     return Math.min(max, Math.max(min, Math.round(value)))
   }
-  const choice = (key, allowed, fallback) => (allowed.includes(config[key]) ? config[key] : fallback)
-  const appUserModelId = typeof config.appUserModelId === 'string' && config.appUserModelId.trim()
-    ? config.appUserModelId.trim()
+  const choice = (key, allowed, fallback) => (allowed.includes(read(key)) ? read(key) : fallback)
+  const configuredAppUserModelId = read('appUserModelId')
+  const appUserModelId = typeof configuredAppUserModelId === 'string' && configuredAppUserModelId.trim()
+    ? configuredAppUserModelId.trim()
     : DEFAULT_APP_USER_MODEL_ID
+  const configuredLogFile = read('logFile')
   return {
     turnEnd: flag('turnEnd', true),
     approval: flag('approval', true),
@@ -1010,7 +922,7 @@ function resolveSettings(raw) {
     locale: choice('locale', ['auto', 'zh', 'en'], 'auto'),
     dedupeMs: count('dedupeMs', 1500, 0, 60_000),
     diagnostics: flag('diagnostics', true),
-    logFile: typeof config.logFile === 'string' ? config.logFile.trim() : '',
+    logFile: typeof configuredLogFile === 'string' ? configuredLogFile.trim() : '',
     appUserModelId,
     balloonAppUserModelId: flag('balloonAppUserModelId', true),
     openOnClick: flag('openOnClick', true),
@@ -1018,25 +930,6 @@ function resolveSettings(raw) {
     repeatReminder: flag('repeatReminder', true),
     repeatIntervalMinutes: count('repeatIntervalMinutes', 5, 1, 60),
   }
-}
-
-/**
- * Accept a request made by the DSH page after the server admitted it as
- * anonymous: same-origin browser fetches, or the Desktop page's scheme.
- * @param {import('node:http').IncomingMessage} req incoming request.
- * @param {{ port?: number } | undefined} webServer listening server, when bound.
- * @returns {boolean} whether the request carries browser page markers.
- */
-function isPageRequest(req, webServer) {
-  if (req.headers['sec-fetch-site'] === 'same-origin') return true
-  const origin = req.headers.origin
-  if (typeof origin !== 'string' || !origin) return false
-  if (origin === 'dsh-desktop://app') return true
-  const port = webServer?.port
-  if (typeof port !== 'number') return false
-  if (origin === `http://127.0.0.1:${port}` || origin === `http://localhost:${port}`) return true
-  const host = req.headers.host
-  return host === `127.0.0.1:${port}` || host === `localhost:${port}` || host === `[::1]:${port}`
 }
 
 /**

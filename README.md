@@ -6,7 +6,7 @@
 [![npm downloads](https://img.shields.io/npm/dm/dsh-windows-notifications.svg)](https://www.npmjs.com/package/dsh-windows-notifications)
 [![license](https://img.shields.io/npm/l/dsh-windows-notifications.svg)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D22-339933)](https://nodejs.org/)
-[![DeepSeek Harness](https://img.shields.io/badge/DeepSeek%20Harness-0.2.x-4F46E5)](https://github.com/deepseek-ai/deepseek-harness)
+[![DeepSeek Harness](https://img.shields.io/badge/DeepSeek%20Harness-0.3.x-4F46E5)](https://github.com/deepseek-ai/deepseek-harness)
 
 English | [中文](README.zh.md)
 
@@ -37,7 +37,7 @@ It is for people who start long-running sessions and then look away: the notific
 ## Features
 
 - **Four switchable notification types** — turn finished, approval needed, question waiting, sign-in required; each one is a setting on the plugin page.
-- **Changes apply immediately** — saving the form writes the value into the profile configuration and reloads the plugin; no DSH restart.
+- **Changes apply immediately** — the switches are live configuration fields: saving one updates the running plugin without a DSH restart and without a page reload.
 - **Native Windows surface** — real toasts in the notification center, attributed to DeepSeek Harness, with sound control.
 - **Click to wake** — clicking a toast opens `dsh://open`, so the DSH window comes forward instead of staying behind other apps.
 - **Update alerts** — checks npm at startup and raises one notification when a newer version exists; a switch on the plugin page turns it off.
@@ -52,7 +52,7 @@ It is for people who start long-running sessions and then look away: the notific
 
 ## Requirements
 
-- **DeepSeek Harness** `0.2.x` (Desktop or Web). The verification target is `0.2.2-rc.1` on Desktop.
+- **DeepSeek Harness** `0.3.x` (Desktop or Web). The verification target is `0.3.0-rc.1` on Desktop.
 - **Windows 10 or 11** with PowerShell 5.1 (`powershell.exe`) available.
 - **Node.js** `22+` for the Host half; the browser half runs in the DSH page.
 - No additional runtime dependencies.
@@ -84,9 +84,9 @@ A tarball install is a package copy, not a symlink. It replaces a same-name npm 
 
 1. Open **Settings → Plugins** and select **DSH Notification for Windows**.
 2. The plugin page shows **Notification types** with one switch per type and the reminder interval.
-3. Toggle a type or change the interval and click save; the plugin reloads with the new value.
+3. Toggle a type or change the interval and click save; the running plugin picks the value up immediately.
 
-The switches are the normal way to control this plugin. In the Desktop app the page cannot reach the Host's local HTTP route (DSH 0.3 serves the page from a custom scheme), so the card shows a hint instead: open the same DSH Web GUI in a browser to edit settings, or use the configuration table below in the profile patch.
+The switches are the normal way to control this plugin. They use DSH's own settings form, so the same card works in the Desktop app and in a browser connected to the same Host; the plugin registers no HTTP route of its own.
 
 ## Notification types
 
@@ -104,7 +104,9 @@ Aborted or interrupted turns stay quiet, and identical notifications are de-dupl
 
 ## Settings
 
-The first four keys are the notification-type settings; every key can also be set by hand:
+The first seven keys are live: the plugin page edits them through DSH's settings
+form, and the running plugin reads them on every event. Every key can also be
+set by hand in the profile patch:
 
 ```yaml
 - id: windows-notifications
@@ -138,6 +140,11 @@ The first four keys are the notification-type settings; every key can also be se
 | `balloonAppUserModelId` | `true` | Stamp the same identity on the tray-balloon fallback |
 | `diagnostics` | `true` | Write the diagnostics log |
 | `logFile` | `$DSH_HOME/windows-notifications.log` | Diagnostics log path |
+
+Only the live keys (`turnEnd`, `approval`, `question`, `signIn`, `updateCheck`,
+`repeatReminder`, `repeatIntervalMinutes`) appear on the plugin page. The
+remaining keys are configuration-file only; changing one there reloads the
+plugin.
 
 ## Delivery channels
 
@@ -177,10 +184,10 @@ The plugin has a Host half and a browser half:
 │ Plugin page (switches + interval)   │
 │ turn / approval / question / login  │
 └───────────────┬────────────────────┘
-                │ same-origin HTTP (Web GUI)
+                │ DSH settings form (Typert Remote)
 ┌───────────────▼────────────────────┐
-│ Host route /windows-notifications/  │
-│ api/config → configEditor           │
+│ Host Config (volatile fields)       │
+│ settings form → live plugin values  │
 └───────────────┬────────────────────┘
                 │ PowerShell 5.1
 ┌───────────────▼────────────────────┐
@@ -189,17 +196,18 @@ The plugin has a Host half and a browser half:
 ```
 
 - The browser half registers a card in the `plugins.bundle.config` slot, keyed by the package name, so it renders only on this plugin's page.
-- The Host half serves `GET`/`POST /windows-notifications/api/config` behind the route's anonymous admission plus an owner or same-origin page check; a save goes through DSH's `configEditor`, which rewrites the profile row and reloads the plugin.
+- The Host declares the page's fields as `volatile` Config fields, so DSH's settings service projects them into a form and persists writes through the settings Remote namespace. The plugin reads the live values per event; there is no custom route and no restart.
+- The page reports the Session it shows through the plugin's own `windowsNotifications` Typert Remote method (`reportActive`). That keeps approval and question reminders quiet while the user is watching the Session, on Desktop and in the browser alike.
 - Notification delivery runs through one serialized queue, capped at eight pending notices, so a burst of events cannot spawn a PowerShell process per event.
-- There is no build step; `index.js` and `client.js` are the shipped files.
+- There is no build step; `index.js`, `client.js`, `remote.js`, and `typert.js` are the shipped files.
 
 ## Safety and limitations
 
 ### Safety
 
-- Every settings request must pass DSH's route admission and either an owner peer or the same-origin page markers; anything else gets `403` and a save is never attempted.
-- The page may only write the six user-facing keys; unknown keys and non-boolean values are ignored.
-- The route is registered on the existing DSH server and the plugin opens no additional port.
+- Settings writes go through DSH's settings service, which validates the complete Config and refuses stale revisions before the profile is touched.
+- The page may only write the seven live keys; ordinary fields need a configuration-file edit.
+- The plugin registers no HTTP route, opens no additional port, and exposes only one Remote method (`windowsNotifications/reportActive`).
 - The plugin never reads message content for its own storage; the diagnostics log records event kinds and delivery outcomes only.
 
 ### Limitations
@@ -217,7 +225,10 @@ The plugin has a Host half and a browser half:
 ### Repository layout
 
 ```text
-index.js            Host half: events, delivery, settings schema, tool
+index.js            Host half: events, delivery, live Config, tool
+remote.js           Typert Remote descriptor for the page's active-Session report
+typert.js           Host-face Typert reflection, registered by index.js
+client.js           Browser half: settings card, active-Session reporter
 cordis.patch.yml    bundle row inserted into the DSH profile
 locale/
   en.json           Plugins-page display metadata
@@ -233,6 +244,9 @@ There is no build step. Edit `index.js` directly; saving the plugin settings rel
 
 ```bash
 node --check index.js
+node --check client.js
+node --check remote.js
+node --check typert.js
 ```
 
 ### Local package smoke test
